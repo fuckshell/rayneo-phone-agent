@@ -136,6 +136,18 @@ public final class RhythmScheduler {
         return true;
     }
 
+    static JSONObject usableWeatherReminder(JSONObject plan, long now) {
+        if (plan == null || parseTime(plan.optString("expires_at")) <= now) return null;
+        JSONObject reminder = plan.optJSONObject("weather_reminder");
+        if (reminder == null) return null;
+        long at = parseTime(reminder.optString("at"));
+        if (at <= 0) return null;
+        SimpleDateFormat date = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        String day = date.format(new Date(at));
+        return day.equals(reminder.optString("local_date"))
+                && day.compareTo(date.format(new Date(now))) >= 0 ? reminder : null;
+    }
+
     public static void reschedule(Context context) {
         cancelExisting(context);
         JSONObject plan = RhythmStore.plan(context);
@@ -158,12 +170,8 @@ public final class RhythmScheduler {
         String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(now));
         boolean deliveredToday = (RhythmReceiver.WEATHER + ":" + today).equals(
                 RhythmStore.prefs(context).getString("lastDelivered:" + RhythmReceiver.WEATHER, ""));
-        JSONObject reminder = plan.optJSONObject("weather_reminder");
+        JSONObject reminder = usableWeatherReminder(plan, now);
         long plannedWeather = reminder == null ? -1 : parseTime(reminder.optString("at"));
-        if (expires <= now || reminder == null || plannedWeather <= 0
-                || !reminder.optString("local_date").equals(
-                        new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(plannedWeather))))
-            plannedWeather = -1;
         long weatherAt = RhythmPolicy.weatherScheduleAt(now, plannedWeather, deliveredToday, zone);
         schedule(context, RhythmReceiver.WEATHER, WEATHER_REQUEST, weatherAt);
         scheduleTracking(context);

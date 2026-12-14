@@ -20,9 +20,9 @@ import java.util.function.Consumer;
 import org.json.JSONObject;
 
 public final class RhythmLocation {
-    public static final String HOME1 = "家1 普德花园";
-    public static final String HOME2 = "家2 西潇雅居";
-    public static final String SCHOOL = "学校 江苏省南京市溧水高级中学附属初级中学";
+    public static final String HOME1 = "家1";
+    public static final String HOME2 = "家2";
+    public static final String SCHOOL = "学校";
 
     private RhythmLocation() {}
 

@@ -19,8 +19,15 @@ public final class PhoneAssistantSessionService extends VoiceInteractionSessionS
             super.onShow(args, showFlags);
             android.util.Log.i("PhoneAI", "session_shown; launching assistant activity");
             Intent intent = new Intent(getContext(), PhoneAssistantActivity.class);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            // The system assistant entry is the explicit power-button voice
+            // action. The desktop pet uses a plain intent and must only open
+            // the page, so keep this trigger explicit.
+            intent.putExtra("start_voice", true);
+            // VoiceInteractionSession.startAssistantActivity() supplies the
+            // assistant-task launch context. Adding ordinary Activity task
+            // flags here makes Moto's ActivityTaskManager create a second
+            // standard task alongside the assistant task when the assistant
+            // is shown again after returning home.
             startAssistantActivity(intent);
             // The Activity owns the UI. Hide this full-screen session window so
             // it cannot cover the Activity or intercept the user's next tap.

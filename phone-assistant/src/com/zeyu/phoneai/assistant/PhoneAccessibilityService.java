@@ -7,6 +7,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import android.view.WindowManager;
 import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -24,23 +26,41 @@ public final class PhoneAccessibilityService extends AccessibilityService {
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        PetOverlayService.onAccessibilityReady();
+        if (PetOverlayService.isEnabled(this)
+                && android.provider.Settings.canDrawOverlays(this)) {
+            try { PetOverlayService.start(this); }
+            catch (RuntimeException error) { Log.w(TAG, "pet_service_start_failed", error); }
+        }
         try { startService(new android.content.Intent(this, PhoneRemoteService.class)); }
         catch (Exception error) { Log.w(TAG, "remote_service_start_failed", error); }
         Log.i(TAG, "accessibility_ready");
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
-        // The desktop bridge requests a fresh tree on demand; never persist UI text in logs.
+        ScreenTranslation.onPageEvent(event.getEventType(), event.getPackageName());
     }
 
-    @Override public void onInterrupt() { Log.w(TAG, "accessibility_interrupted"); }
+    @Override public void onInterrupt() { ScreenTranslation.stop(); Log.w(TAG, "accessibility_interrupted"); }
 
     @Override public void onDestroy() {
+        ScreenTranslation.stop();
+        PetOverlayService.onAccessibilityLost(this);
         if (instance == this) instance = null;
         super.onDestroy();
     }
 
     public static PhoneAccessibilityService getInstance() { return instance; }
+
+    /**
+     * Returns the WindowManager backed by the active accessibility service.
+     * Only this context carries the accessibility window token required by
+     * TYPE_ACCESSIBILITY_OVERLAY; a normal Service context gets BadToken.
+     */
+    static WindowManager getAccessibilityWindowManager() {
+        PhoneAccessibilityService current = instance;
+        return current == null ? null : (WindowManager) current.getSystemService(WINDOW_SERVICE);
+    }
 
     /**
      * AccessibilityService is bound asynchronously. Relay commands can arrive
@@ -113,7 +133,61 @@ public final class PhoneAccessibilityService extends AccessibilityService {
     }
 
     private String observeJson() throws Exception {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        return observeJson(getRootInActiveWindow());
+    }
+
+    /** Non-focusable translation windows may still become touch-active. Prefer
+     * the application that owns the active translation page; Moto can briefly
+     * report no focused application while a scroll event is being dispatched.
+     * Main thread only. */
+    String observeTranslationPage() throws Exception {
+        return observeTranslationPage(null);
+    }
+
+    String observeTranslationPage(String preferredPackage) throws Exception {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        AccessibilityNodeInfo preferredActiveRoot = null;
+        AccessibilityNodeInfo preferredRoot = null;
+        AccessibilityNodeInfo focusedRoot = null;
+        try {
+            for (AccessibilityWindowInfo window : windows) {
+                if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                AccessibilityNodeInfo root = window.getRoot();
+                if (root == null) continue;
+                String packageName = root.getPackageName() == null ? "" : root.getPackageName().toString();
+                if (preferredPackage != null && !preferredPackage.isEmpty()
+                        && preferredPackage.equals(packageName)) {
+                    if (window.isActive() || window.isFocused()) {
+                        if (preferredActiveRoot != null) preferredActiveRoot.recycle();
+                        preferredActiveRoot = root;
+                    } else if (preferredRoot == null) {
+                        preferredRoot = root;
+                    } else {
+                        root.recycle();
+                    }
+                } else if (window.isFocused() && focusedRoot == null) {
+                    focusedRoot = root;
+                } else {
+                    root.recycle();
+                }
+            }
+        } finally {
+            for (AccessibilityWindowInfo window : windows) window.recycle();
+        }
+        if (preferredActiveRoot != null) {
+            if (preferredRoot != null) preferredRoot.recycle();
+            if (focusedRoot != null) focusedRoot.recycle();
+            return observeJson(preferredActiveRoot);
+        }
+        if (preferredRoot != null) {
+            if (focusedRoot != null) focusedRoot.recycle();
+            return observeJson(preferredRoot);
+        }
+        if (focusedRoot != null) return observeJson(focusedRoot);
+        return observeJson();
+    }
+
+    private String observeJson(AccessibilityNodeInfo root) throws Exception {
         JSONObject state = new JSONObject();
         JSONArray nodes = new JSONArray();
         state.put("app", root == null || root.getPackageName() == null ? "" : root.getPackageName().toString());
@@ -131,7 +205,7 @@ public final class PhoneAccessibilityService extends AccessibilityService {
     }
 
     private void appendNodes(AccessibilityNodeInfo node, JSONArray out, int depth, String parentKey) throws Exception {
-        if (node == null || depth > 64 || out.length() >= 1200) return;
+        if (node == null || depth > 64 || out.length() >= 2400) return;
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
         boolean password = node.isPassword();
@@ -154,7 +228,7 @@ public final class PhoneAccessibilityService extends AccessibilityService {
         rect.put(bounds.left); rect.put(bounds.top); rect.put(bounds.right); rect.put(bounds.bottom);
         item.put("bounds", rect);
         out.put(item);
-        for (int i = 0; i < node.getChildCount() && out.length() < 1200; i++) {
+        for (int i = 0; i < node.getChildCount() && out.length() < 2400; i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) { appendNodes(child, out, depth + 1, key); child.recycle(); }
         }

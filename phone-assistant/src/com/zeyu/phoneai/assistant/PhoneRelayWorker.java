@@ -46,7 +46,15 @@ final class PhoneRelayWorker implements Runnable {
                     post(config, "/result", pending);
                     pending = null;
                 }
-                JSONObject reply = post(config, "/poll", new JSONObject().put("device_id", device));
+                JSONArray noticeAcks = new JSONArray();
+                try {
+                    TaskNotifications.deliverPending(context);
+                    noticeAcks = TaskNotifications.acknowledgements(context);
+                } catch (Exception error) { Log.w("PhoneAI.Tasks", "notice_retry:" + error.getClass().getSimpleName()); }
+                JSONObject reply = post(config, "/poll", new JSONObject().put("device_id", device)
+                        .put("notice_acks", noticeAcks));
+                try { TaskNotifications.receive(context, reply.optJSONArray("notices")); }
+                catch (Exception error) { Log.w("PhoneAI.Tasks", "notice_receive_retry:" + error.getClass().getSimpleName()); }
                 JSONObject command = reply.optJSONObject("command");
                 delay = 1000;
                 if (command == null) continue;

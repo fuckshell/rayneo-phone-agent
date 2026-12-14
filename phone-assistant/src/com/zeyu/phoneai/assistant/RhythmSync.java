@@ -12,8 +12,6 @@ public final class RhythmSync {
     private static final int PLAN_READ_TIMEOUT_MS = 45000;
     private static final int SAMPLE_READ_TIMEOUT_MS = 30000;
     private static final String[] BASES = {
-        // Keep the public sample local-only.  Add a user-owned relay through
-        // a build/runtime configuration when deploying outside USB reverse.
         "http://127.0.0.1:18880"
     };
 
@@ -49,6 +47,7 @@ public final class RhythmSync {
                 preserveUsableWeather(context, plan);
                 if (RhythmScheduler.apply(context, plan)) {
                     RhythmStore.markCorosSleepAvailable(context, plan);
+                    RhythmReceiver.refreshVisibleWeather(context, plan);
                     if (callback != null) callback.onPlan(plan, true);
                     return true;
                 }

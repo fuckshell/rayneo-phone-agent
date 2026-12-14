@@ -109,10 +109,21 @@ class RhythmAndroidContractTests(unittest.TestCase):
 
     def test_permission_buttons_start_below_system_status_bar(self):
         activity = (SRC / "PhoneAssistantActivity.java").read_text(encoding="utf-8")
-        self.assertTrue("placesParams.topMargin = dp(56)" in activity, "location control must clear the status bar")
-        self.assertTrue("sleepParams.topMargin = dp(56)" in activity, "sleep control must clear the status bar")
-        self.assertTrue("messageList.setPadding(dp(16), dp(112)" in activity,
-                        "messages must start below the controls")
+        ui = (SRC / "ChatUi.java").read_text(encoding="utf-8")
+        self.assertIn("ui.fitWindow(root)", activity)
+        for inset in ("systemBars", "displayCutout", "ime"):
+            self.assertIn("WindowInsets.Type." + inset + "()", ui)
+        self.assertLess(activity.index("root.addView(buildToolbar()"), activity.index("root.addView(chat,"))
+        self.assertLess(activity.index("root.addView(chat,"), activity.index("root.addView(composer,"))
+
+    def test_page_open_does_not_start_voice_without_explicit_voice_entry(self):
+        activity = (SRC / "PhoneAssistantActivity.java").read_text(encoding="utf-8")
+        session = (SRC / "PhoneAssistantSessionService.java").read_text(encoding="utf-8")
+        self.assertIn('voiceStartRequested = launchIntent.getBooleanExtra("start_voice", false);', activity)
+        self.assertIn('voiceStartRequested = intent.getBooleanExtra("start_voice", false);', activity)
+        self.assertIn('intent.putExtra("start_voice", true);', session)
+        self.assertNotIn('else if (initialImageAction == null) {\n            startListening();', activity)
+        self.assertNotIn('if (!recording && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {\n            startListening();', activity)
 
 
 if __name__ == "__main__":

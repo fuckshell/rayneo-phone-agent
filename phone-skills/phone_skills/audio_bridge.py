@@ -20,8 +20,10 @@ import time
 import queue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from .audio_signal import pcm_signal
+from .audio_jobs import AudioJobs
+from .gemini_video import GeminiVideoError, GeminiVideoService
 from .power_intent import (
     _command_text,
     is_shutdown_request,
@@ -36,9 +38,10 @@ from .power_intent import (
 from .task_router import route_task
 from .gemini_config import DEFAULT_MODEL, gemini_model
 from .model import SkillError
-from .rhythm_store import RhythmService, RhythmStore
-from .coros_sleep import CorosSleepCache
 from .storage import atomic_json
+
+if TYPE_CHECKING:
+    from .rhythm_store import RhythmService
 
 
 _SHUTDOWN_CONFIRM_TTL = 90.0
@@ -51,6 +54,7 @@ class AudioSessions:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._sessions: dict[str, dict[str, Any]] = {}
+        self.on_transcript = None
         self._conversations: dict[str, list[dict[str, str]]] = {}
         self._pending_power_actions: dict[str, dict[str, Any]] = {}
         # Kept as a compatibility view for older diagnostics/tests.
@@ -244,6 +248,8 @@ class AudioSessions:
         result["asr"], result["llm"] = understand_audio(path, context=context)
         if result["asr"].get("status") == "ok":
             text = result["asr"]["text"]
+            if self.on_transcript is not None:
+                self.on_transcript(session_id, text)
             power = self._power_transition(conversation_id, text)
             if power is not None:
                 with self._lock:
@@ -1042,7 +1048,21 @@ def ollama_route(text: str) -> dict[str, Any]:
         return {"status": "error", "provider": "ollama", "error_type": type(exc).__name__}
 
 
+def phone_audio_receipt(result):
+    """Project a durable execution record onto the async Android wire contract."""
+    wire = {k: result[k] for k in ("accepted", "session_id", "task_status", "notification_id", "notices") if k in result}
+    if "reply" in result or "display_reply" in result:
+        wire["reply"] = result.get("display_reply") or result.get("reply", "")
+    for key, fields in (("asr", ("status", "text")), ("action", ("kind", "status", "hour", "minute", "alarm_id"))):
+        if isinstance(result.get(key), dict):
+            wire[key] = {f: result[key][f] for f in fields if f in result[key]}
+    return wire
+
+
 def make_handler(sessions: AudioSessions, rhythm_service: RhythmService | None = None, relay=None):
+    audio_jobs = AudioJobs(sessions)
+    gemini_video = GeminiVideoService()
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "PhoneAudioBridge/1.0"
 
@@ -1078,6 +1098,42 @@ def make_handler(sessions: AudioSessions, rhythm_service: RhythmService | None =
                 self._json(404, {"error": "not_found"})
 
         def do_POST(self):
+            if self.path == "/v1/phone/gemini-video/frame":
+                if relay is None or not relay.authorized(self.headers.get("Authorization", "").removeprefix("Bearer ")):
+                    self.close_connection = True
+                    self._json(401, {"error": "unauthorized", "message": "未授权的 Phone AI 请求"})
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if self.headers.get("Transfer-Encoding") or not 0 < length <= 8 * 1024 * 1024:
+                        self.close_connection = True
+                        self._json(413 if length > 8 * 1024 * 1024 else 400,
+                                   {"error": "invalid_length", "message": "视频帧请求过大或不完整"})
+                        return
+                    if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+                        self.close_connection = True
+                        self._json(415, {"error": "invalid_type", "message": "视频帧必须使用 JSON"})
+                        return
+                    self.connection.settimeout(15)
+                    raw = self.rfile.read(length)
+                    if len(raw) != length:
+                        raise ValueError("incomplete_body")
+                    result = gemini_video.handle(json.loads(raw.decode("utf-8")))
+                    self.connection.settimeout(15)
+                    self._json(200, result)
+                except GeminiVideoError as exc:
+                    code = exc.status_code if exc.status_code in (400, 413, 429, 502, 503) else 503
+                    self._json(code, {"error": exc.code, "message": exc.message})
+                except (ValueError, UnicodeError):
+                    self.close_connection = True
+                    self._json(400, {"error": "invalid_request", "message": "视频帧请求格式无效"})
+                except OSError:
+                    self.close_connection = True
+                    self._json(408, {"error": "request_timeout", "message": "视频帧上传中断，请重试"})
+                except Exception:
+                    self.close_connection = True
+                    self._json(503, {"error": "gemini_video_unavailable", "message": "Gemini 视频分析暂时不可用"})
+                return
             if self.path == "/v1/phone/action-result":
                 if relay is None or not relay.authorized(self.headers.get("Authorization", "").removeprefix("Bearer ")):
                     self._json(401, {"error": "unauthorized"})
@@ -1104,7 +1160,17 @@ def make_handler(sessions: AudioSessions, rhythm_service: RhythmService | None =
                         raise ValueError("invalid content length")
                     payload = json.loads(self.rfile.read(length).decode("utf-8"))
                     if self.path.endswith("/poll"):
+                        acks = payload.get("notice_acks", [])
+                        if not isinstance(acks, list) or len(acks) > 400 or any(not isinstance(ack, str) for ack in acks):
+                            raise ValueError("invalid_notice_acknowledgements")
                         result = relay.poll(payload["device_id"])
+                        result["notices"] = []
+                        if not result.get("command"):
+                            try:
+                                result["notices"] = audio_jobs.notifications(acks)
+                            except (OSError, ValueError):
+                                # Leave delivery pending for the next poll.
+                                pass
                     elif self.path.endswith("/result"):
                         result = relay.complete(payload["device_id"], payload["id"], payload["result"])
                     elif self.path.endswith("/status"):
@@ -1146,7 +1212,14 @@ def make_handler(sessions: AudioSessions, rhythm_service: RhythmService | None =
                     conversation_id = self.headers.get("X-Conversation-Id", "")
                     if len(conversation_id) > 100 or not re.fullmatch(r"[A-Za-z0-9_-]*", conversation_id):
                         raise ValueError("invalid_conversation_id")
-                    result = sessions.finish(session_id, conversation_id)
+                    # New clients poll the same ID; legacy clients keep waiting.
+                    # Neither a disconnect nor a repeated finish starts a second job.
+                    result = audio_jobs.finish(session_id, conversation_id,
+                        wait=(2 if self.headers.get("X-Transcript-Progress") == "1" else 25)
+                        if self.headers.get("X-Async-Result") == "1" else 540,
+                        notify=self.headers.get("X-Task-Notices") == "1")
+                    if self.headers.get("X-Async-Result") == "1":
+                        result = phone_audio_receipt(result)
                 self._json(200, result)
             except KeyError:
                 self._json(404, {"error": "unknown_session", "session_id": session_id})
@@ -1160,6 +1233,9 @@ def make_handler(sessions: AudioSessions, rhythm_service: RhythmService | None =
 
 
 def serve(host: str = "127.0.0.1", port: int = 18880, output_dir: str = "audio_sessions"):
+    from .rhythm_store import RhythmService, RhythmStore
+    from .coros_sleep import CorosSleepCache
+
     sessions = AudioSessions(Path(output_dir))
     data_root = Path(os.environ.get("PHONE_AI_RHYTHM_DATA", str(Path(os.environ.get("LOCALAPPDATA", ".")) / "PhoneSkills" / "rhythm.json")))
     calendar_path = Path(os.environ.get("PHONE_AI_CALENDAR_ICS", r"calendar/tasks.ics"))

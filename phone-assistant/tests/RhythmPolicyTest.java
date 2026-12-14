@@ -96,5 +96,53 @@ public final class RhythmPolicyTest {
         check(!RhythmPolicy.weatherFresh(beforeWeather, beforeWeather - 25 * 3600000L,
               beforeWeather + 3600000L, morningWeather),
               "forecast older than one day must not be shown");
+        clock.clear(); clock.set(2026, Calendar.NOVEMBER, 8, 12, 20);
+        long weatherNow = clock.getTimeInMillis();
+        clock.set(2026, Calendar.NOVEMBER, 9, 7, 0);
+        long nextMorning = clock.getTimeInMillis();
+        long nextExpiry = nextMorning + 3600000L;
+        long todayMorning = nextMorning - 86400000L;
+        check(!RhythmPolicy.weatherVisibleRefreshAllowed(weatherNow, todayMorning,
+              nextMorning, false, shanghai), "background sync must not replace today's alert with tomorrow's forecast");
+        check(!RhythmPolicy.weatherVisibleRefreshAllowed(weatherNow, -1,
+              nextMorning, true, shanghai), "legacy notification without a target must not become a tomorrow preview");
+        check(!RhythmPolicy.weatherVisibleRefreshAllowed(weatherNow, todayMorning,
+              nextMorning, true, shanghai), "even a manual preview must keep its original target on periodic sync");
+        check(RhythmPolicy.weatherVisibleRefreshAllowed(weatherNow, nextMorning,
+              nextMorning, true, shanghai), "an explicit manual preview may refresh the same target silently");
+        check(!RhythmPolicy.weatherVisibleRefreshAllowed(weatherNow, nextMorning,
+              nextMorning, false, shanghai), "scheduled alert may not refresh as an unsolicited tomorrow preview");
+        check(RhythmPolicy.weatherVisibleRefreshAllowed(nextMorning, nextMorning,
+              nextMorning, false, shanghai), "today's same-target alert may refresh silently");
+        check(!RhythmPolicy.weatherDeliveryAllowed(weatherNow, nextMorning, shanghai),
+              "an old alarm must not send a refreshed plan for tomorrow");
+        check(RhythmPolicy.weatherDisplayFresh(weatherNow, weatherNow - 60000L,
+              nextExpiry, nextMorning, true, shanghai),
+              "manual preview after noon must accept a freshly fetched tomorrow forecast");
+        check(!RhythmPolicy.weatherDisplayFresh(weatherNow, weatherNow - 60000L,
+              nextExpiry, nextMorning, false, shanghai),
+              "tomorrow preview must not become today's scheduled weather alert");
+        check("明日 07:00".equals(RhythmPolicy.weatherTargetLabel(weatherNow, nextMorning, shanghai)),
+              "tomorrow forecast must show the target day and hour");
+        check("今日 07:00".equals(RhythmPolicy.weatherTargetLabel(nextMorning, nextMorning, shanghai)),
+              "forecast title must change to today on the target date");
+        check(!RhythmPolicy.weatherDisplayFresh(weatherNow, weatherNow - 25 * 3600000L,
+              nextExpiry, nextMorning, true, shanghai),
+              "manual preview must still reject an abandoned cache");
+        check(!RhythmPolicy.weatherDisplayFresh(nextExpiry + 1, weatherNow,
+              nextExpiry, nextMorning, true, shanghai),
+              "manual preview must still reject an expired target window");
+        check(!RhythmPolicy.weatherDisplayFresh(weatherNow, weatherNow,
+              nextExpiry, nextMorning + 86400000L, true, shanghai),
+              "manual preview must reject a target outside the forecast validity");
+        check(!RhythmPolicy.weatherDisplayFresh(weatherNow, weatherNow,
+              nextExpiry, -1, true, shanghai), "missing target must not be labelled fresh");
+        clock.clear(); clock.set(2026, Calendar.DECEMBER, 31, 23, 50);
+        long yearEnd = clock.getTimeInMillis();
+        clock.set(2027, Calendar.JANUARY, 1, 7, 0);
+        check("明日 07:00".equals(RhythmPolicy.weatherTargetLabel(yearEnd,
+              clock.getTimeInMillis(), shanghai)), "tomorrow label must work across year boundaries");
+        check("今日 23:00".equals(RhythmPolicy.weatherTargetLabel(weatherNow, nextMorning, utc)),
+              "forecast display must use the supplied local timezone");
     }
 }

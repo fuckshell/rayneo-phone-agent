@@ -1,7 +1,10 @@
 package com.zeyu.phoneai.assistant;
 
 import java.util.Calendar;
+import java.util.Date;
+import java.util.Locale;
 import java.util.TimeZone;
+import java.text.SimpleDateFormat;
 
 public final class RhythmPolicy {
     private static final long DEPARTURE_NOTICE_LEAD_MS = 20 * 60 * 1000L;
@@ -70,33 +73,36 @@ public final class RhythmPolicy {
                     || nowMillis - plannedMillis <= 15 * 60 * 1000L);
     }
 
+    public static boolean weatherVisibleRefreshAllowed(long now, long visibleTarget,
+                                                        long newTarget, boolean preview, TimeZone zone) {
+        // A periodic sync must not turn an existing alert into an unsolicited
+        // preview of a different departure. Legacy alerts have no target ID.
+        return visibleTarget > 0 && visibleTarget == newTarget
+                && (preview || sameLocalDay(now, newTarget, zone));
+    }
+
     public static long weatherScheduleAt(long nowMillis, long plannedMillis,
                                          boolean deliveredToday, TimeZone zone) {
-        long fallback = weatherFallbackAt(nowMillis, zone);
-        if (deliveredToday) {
-            Calendar tomorrow = Calendar.getInstance(zone);
-            tomorrow.setTimeInMillis(nowMillis);
-            tomorrow.add(Calendar.DAY_OF_MONTH, 1);
-            tomorrow.set(Calendar.HOUR_OF_DAY, 7);
-            tomorrow.set(Calendar.MINUTE, 0);
-            tomorrow.set(Calendar.SECOND, 0);
-            tomorrow.set(Calendar.MILLISECOND, 0);
-            fallback = tomorrow.getTimeInMillis();
+        Calendar tomorrow = Calendar.getInstance(zone);
+        tomorrow.setTimeInMillis(nowMillis);
+        tomorrow.add(Calendar.DAY_OF_MONTH, 1);
+        tomorrow.set(Calendar.HOUR_OF_DAY, 7);
+        tomorrow.set(Calendar.MINUTE, 0);
+        tomorrow.set(Calendar.SECOND, 0);
+        tomorrow.set(Calendar.MILLISECOND, 0);
+        long tomorrowFallback = tomorrow.getTimeInMillis();
+        if (plannedMillis <= 0)
+            return deliveredToday ? tomorrowFallback : weatherFallbackAt(nowMillis, zone);
+        if (sameLocalDay(nowMillis, plannedMillis, zone)) {
+            if (!deliveredToday && (plannedMillis > nowMillis
+                    || weatherDeliveryAllowed(nowMillis, plannedMillis, zone)))
+                return Math.max(nowMillis + 1000L, plannedMillis);
+            return tomorrowFallback;
         }
-        if (plannedMillis <= 0) return fallback;
-        Calendar planned = Calendar.getInstance(zone);
-        Calendar target = Calendar.getInstance(zone);
-        planned.setTimeInMillis(plannedMillis);
-        target.setTimeInMillis(fallback);
-        Calendar today = Calendar.getInstance(zone);
-        today.setTimeInMillis(nowMillis);
-        if (!deliveredToday && planned.get(Calendar.YEAR) == today.get(Calendar.YEAR)
-                && planned.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR)
-                && plannedMillis >= nowMillis - 15 * 60 * 1000L)
-            return Math.max(nowMillis + 1000L, plannedMillis);
-        if (planned.get(Calendar.YEAR) != target.get(Calendar.YEAR)
-                || planned.get(Calendar.DAY_OF_YEAR) != target.get(Calendar.DAY_OF_YEAR)) return fallback;
-        return Math.max(nowMillis + 1000L, plannedMillis);
+        // A future plan is authoritative even before noon. Falling back to
+        // "now + 1s" here causes refresh -> reject -> reschedule busy loops.
+        if (sameLocalDay(tomorrowFallback, plannedMillis, zone)) return plannedMillis;
+        return deliveredToday ? tomorrowFallback : weatherFallbackAt(nowMillis, zone);
     }
 
     public static boolean weatherFresh(long nowMillis, long fetchedMillis, long validUntilMillis) {
@@ -124,5 +130,33 @@ public final class RhythmPolicy {
         // after that window has ended.
         return targetMillis <= validUntilMillis
                 && (untilTarget <= 24 * 3600000L || untilTarget < 0);
+    }
+
+    public static boolean weatherDisplayFresh(long now, long fetched, long validUntil,
+                                               long target, boolean preview, TimeZone zone) {
+        if (!weatherFresh(now, fetched, validUntil, target)) return false;
+        return preview || sameLocalDay(now, target, zone);
+    }
+
+    private static boolean sameLocalDay(long first, long second, TimeZone zone) {
+        Calendar a = Calendar.getInstance(zone);
+        Calendar b = Calendar.getInstance(zone);
+        a.setTimeInMillis(first);
+        b.setTimeInMillis(second);
+        return a.get(Calendar.YEAR) == b.get(Calendar.YEAR)
+                && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR);
+    }
+
+    public static String weatherTargetLabel(long now, long target, TimeZone zone) {
+        if (target <= 0) return "时段未知";
+        Calendar tomorrow = Calendar.getInstance(zone);
+        tomorrow.setTimeInMillis(now);
+        tomorrow.add(Calendar.DAY_OF_MONTH, 1);
+        String prefix = sameLocalDay(now, target, zone) ? "今日 "
+                : sameLocalDay(tomorrow.getTimeInMillis(), target, zone) ? "明日 " : "";
+        SimpleDateFormat format = new SimpleDateFormat(
+                prefix.isEmpty() ? "yyyy-MM-dd HH:mm" : "HH:mm", Locale.US);
+        format.setTimeZone(zone);
+        return prefix + format.format(new Date(target));
     }
 }

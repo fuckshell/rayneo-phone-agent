@@ -25,6 +25,7 @@ class AudioJobs:
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
         self.events = {}
+        self.sessions.on_transcript = self._record_transcript
         for path in self.root.glob("*.json"):
             state = json.loads(path.read_text(encoding="utf-8"))
             if state["status"] == "running":
@@ -36,6 +37,14 @@ class AudioJobs:
                 atomic_json(path, state)
             elif state["status"] == "queued":
                 self._launch(state["session_id"])
+
+    def _record_transcript(self, session_id, text):
+        path = self._path(session_id)
+        with self.lock:
+            if path.exists():
+                state = json.loads(path.read_text(encoding="utf-8"))
+                state["transcript"] = text[:2000]
+                atomic_json(path, state)
 
     def _path(self, session_id):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", session_id):
@@ -78,7 +87,7 @@ class AudioJobs:
             try:
                 with self.lock:
                     current = json.loads(path.read_text(encoding="utf-8"))
-                    for key in ("notify", "notice_acks"):
+                    for key in ("notify", "notice_acks", "transcript"):
                         if key in current:
                             state[key] = current[key]
                     atomic_json(path, state)
@@ -117,7 +126,9 @@ class AudioJobs:
             return None
         if phase in state.get("notice_acks", []):
             return None
-        return {"id": state["session_id"] + ":" + phase, "session_id": state["session_id"],
+        transcript = state.get("transcript") or ((state.get("result") or {}).get("asr") or {}).get("text")
+        return {**({"transcript": transcript[:2000]} if transcript else {}),
+                "id": state["session_id"] + ":" + phase, "session_id": state["session_id"],
                 "conversation_id": state.get("conversation_id", ""), "phase": phase,
                 "text": text[:16000], "success": success, "terminal": phase != "waiting"}
 
@@ -203,6 +214,8 @@ class AudioJobs:
             return result
         result = {"accepted": True, "session_id": session_id, "task_status": state["status"],
                   "reply": "任务已保存，电脑仍在处理；请稍候，无需重复布置。"}
+        if state.get("transcript"):
+            result["asr"] = {"status": "ok", "text": state["transcript"]}
         notice = self._notice(state, time.time())
         if notice:
             result["notices"] = [notice]

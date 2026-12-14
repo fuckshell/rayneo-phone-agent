@@ -1,6 +1,8 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.zeyu.phoneai.assistant" android:versionCode="2026100705" android:versionName="0.4.5">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.zeyu.phoneai.assistant" android:versionCode="2026121334" android:versionName="0.4.34">
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -11,12 +13,31 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.BIND_ACCESSIBILITY_SERVICE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <queries><package android:name="com.autonavi.minimap" /></queries>
-    <application android:theme="@style/AppTheme" android:label="Phone AI" android:usesCleartextTraffic="true">
-        <activity android:name=".PhoneAssistantActivity" android:exported="false" />
+    <application android:theme="@style/AppTheme" android:label="Phone AI" android:usesCleartextTraffic="true" android:extractNativeLibs="true">
+        <!-- The system voice session launches this Activity for the power-button assistant. -->
+        <activity android:name=".PhoneAssistantActivity" android:exported="true"
+            android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
+        <activity android:name=".PhoneImageChatActivity" android:exported="false"
+            android:theme="@style/AppTheme" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" />
+        <activity android:name=".PetTranslationActivity" android:exported="false" android:theme="@style/PetToolTheme" android:excludeFromRecents="true" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" />
+        <service android:name=".PetOverlayService" android:exported="false"
+            android:foregroundServiceType="specialUse" android:stopWithTask="false">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started interactive Phone AI desktop pet overlay" />
+        </service>
+        <receiver android:name=".PetRecoveryReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.USER_UNLOCKED" />
+            </intent-filter>
+        </receiver>
         <activity android:name=".HealthPermissionsRationaleActivity" android:exported="true"
             android:permission="android.permission.START_VIEW_PERMISSION_USAGE">
             <intent-filter>

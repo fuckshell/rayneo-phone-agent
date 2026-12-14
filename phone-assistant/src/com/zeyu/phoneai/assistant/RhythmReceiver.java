@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.service.notification.StatusBarNotification;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -23,6 +24,8 @@ public final class RhythmReceiver extends BroadcastReceiver {
     static final String TRACK = "com.zeyu.phoneai.rhythm.TRACK";
     static final String NAVIGATE = "com.zeyu.phoneai.rhythm.NAVIGATE";
     static final String CHANNEL = "rhythm_reminders";
+    private static final String WEATHER_TARGET = "phoneai.weather.target_at";
+    private static final String WEATHER_PREVIEW = "phoneai.weather.preview";
 
     @Override public void onReceive(Context context, Intent intent) {
         String action = intent == null ? "" : intent.getAction();
@@ -183,6 +186,59 @@ public final class RhythmReceiver extends BroadcastReceiver {
         String lastDelivered = WEATHER + ":" + day;
         if (!force && lastDelivered.equals(
                 RhythmStore.prefs(context).getString("lastDelivered:" + WEATHER, ""))) return;
+        JSONObject reminder = RhythmScheduler.usableWeatherReminder(plan, now);
+        if (!force && reminder != null
+                && (!day.equals(reminder.optString("local_date"))
+                    || !RhythmPolicy.weatherDeliveryAllowed(now,
+                            RhythmScheduler.parseTime(reminder.optString("at")), TimeZone.getDefault()))) {
+            // The refresh may have moved the departure. The old alarm is no
+            // longer authority to send this replacement forecast immediately.
+            RhythmScheduler.reschedule(context);
+            return;
+        }
+        postWeatherNotification(context, !force && reminder == null ? null : plan, refreshed, force, false);
+        RhythmStore.prefs(context).edit().putString("lastDelivered:" + WEATHER, lastDelivered).commit();
+        RhythmScheduler.reschedule(context);
+    }
+
+    static long weatherTargetMillis(JSONObject reminder, JSONObject weather) {
+        long target = weather == null ? -1 : RhythmScheduler.parseTime(weather.optString("target_at"));
+        if (target <= 0 && reminder != null)
+            target = RhythmScheduler.parseTime(reminder.optString("expected_departure_at"));
+        if (target <= 0 && reminder != null) target = RhythmScheduler.parseTime(reminder.optString("at"));
+        return target;
+    }
+
+    // Heal a visible stale notice after recovery, without creating a new alert
+    // or marking tomorrow's scheduled reminder as delivered.
+    static void refreshVisibleWeather(Context context, JSONObject plan) {
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) return;
+        JSONObject reminder = plan == null ? null : plan.optJSONObject("weather_reminder");
+        JSONObject weather = reminder == null ? null : reminder.optJSONObject("weather");
+        if (weather == null || !"ok".equals(weather.optString("status"))
+                || !RhythmPolicy.weatherDisplayFresh(System.currentTimeMillis(),
+                        RhythmScheduler.parseTime(weather.optString("fetched_at")),
+                        RhythmScheduler.parseTime(weather.optString("valid_until")),
+                        weatherTargetMillis(reminder, weather), true, TimeZone.getDefault())) return;
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        for (StatusBarNotification notice : manager.getActiveNotifications()) {
+            if (notice.getId() == 30405 && notice.getTag() == null) {
+                android.os.Bundle extras = notice.getNotification().extras;
+                long visibleTarget = extras == null ? -1 : extras.getLong(WEATHER_TARGET, -1);
+                boolean preview = extras != null && extras.getBoolean(WEATHER_PREVIEW, false);
+                if (RhythmPolicy.weatherVisibleRefreshAllowed(System.currentTimeMillis(),
+                        visibleTarget, weatherTargetMillis(reminder, weather), preview,
+                        TimeZone.getDefault()))
+                    postWeatherNotification(context, plan, true, preview, true);
+                return;
+            }
+        }
+    }
+
+    private static void postWeatherNotification(Context context, JSONObject plan,
+                                                 boolean refreshed, boolean preview, boolean silent) {
+        long now = System.currentTimeMillis();
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26)
             manager.createNotificationChannel(new NotificationChannel(CHANNEL, "作息与出门提醒",
@@ -191,11 +247,11 @@ public final class RhythmReceiver extends BroadcastReceiver {
         JSONObject weather = reminder == null ? null : reminder.optJSONObject("weather");
         long fetched = weather == null ? -1 : RhythmScheduler.parseTime(weather.optString("fetched_at"));
         long validUntil = weather == null ? -1 : RhythmScheduler.parseTime(weather.optString("valid_until"));
-        long target = weather == null ? -1 : RhythmScheduler.parseTime(weather.optString("target_at"));
-        if (target <= 0 && reminder != null) target = RhythmScheduler.parseTime(reminder.optString("at"));
-        boolean fresh = reminder != null && day.equals(reminder.optString("local_date"))
+        long target = weatherTargetMillis(reminder, weather);
+        boolean fresh = reminder != null
                 && weather != null && "ok".equals(weather.optString("status"))
-                && RhythmPolicy.weatherFresh(now, fetched, validUntil, target);
+                && RhythmPolicy.weatherDisplayFresh(now, fetched, validUntil, target, preview,
+                        TimeZone.getDefault());
         String body;
         if (fresh) {
             String district = weather.optString("district");
@@ -205,26 +261,36 @@ public final class RhythmReceiver extends BroadcastReceiver {
             if (!weather.optString("advice").isEmpty()) body += " · " + weather.optString("advice");
             if ("older".equals(weather.optString("location_age"))) body += " · 基于较早定位";
             if (!refreshed) body += " · 使用最近一次成功查询";
+        } else if (weather != null && "ok".equals(weather.optString("status"))
+                && RhythmPolicy.weatherFresh(now, fetched, validUntil, target)) {
+            body = "当前时段天气等待同步；已获取"
+                    + RhythmPolicy.weatherTargetLabel(now, target, TimeZone.getDefault()) + "的预报";
         } else if (fetched > 0) {
-            String queried = new SimpleDateFormat("HH:mm", Locale.US).format(new Date(fetched));
+            String queried = new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date(fetched));
             body = "天气预报较旧（查询于 " + queried + "），正在等待更新";
         } else {
             body = "天气正在等待同步，衣物建议稍后更新";
         }
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(context, CHANNEL) : new Notification.Builder(context);
-        builder.setSmallIcon(android.R.drawable.ic_lock_idle_alarm).setContentTitle("今日天气")
+        android.os.Bundle extras = new android.os.Bundle();
+        extras.putLong(WEATHER_TARGET, target);
+        extras.putBoolean(WEATHER_PREVIEW, preview);
+        builder.addExtras(extras);
+        builder.setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle("天气预报 · " + RhythmPolicy.weatherTargetLabel(now, target, TimeZone.getDefault()))
                 .setContentText(body).setAutoCancel(false).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setStyle(new Notification.BigTextStyle().bigText(body))
                 .setPublicVersion(new Notification.Builder(context)
                         .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                         .setContentTitle("Phone AI 提醒").setContentText("解锁查看详情").build());
+        if (silent) {
+            builder.setOnlyAlertOnce(true).setDefaults(0).setSound(null).setVibrate(null);
+        }
         Intent open = new Intent(context, PhoneAssistantActivity.class);
         builder.setContentIntent(PendingIntent.getActivity(context, 30405, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         manager.notify(30405, builder.build());
-        RhythmStore.prefs(context).edit().putString("lastDelivered:" + WEATHER, lastDelivered).commit();
-        RhythmScheduler.reschedule(context);
     }
 
     private static void handleTracking(Context context) {

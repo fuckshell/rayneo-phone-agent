@@ -15,17 +15,25 @@ try {
     New-Item -ItemType Directory -Force $out, (Join-Path $out 'compiled'), (Join-Path $out 'dex') | Out-Null
 
     $resInput = Join-Path $out 'res-input'
-    Remove-Item $resInput -Recurse -Force -ErrorAction SilentlyContinue
+    $generated = Join-Path $out 'generated'
+    $safeOut = [IO.Path]::GetFullPath($out) + '\'
+    foreach ($target in @($resInput, $generated, (Join-Path $out 'classes'), (Join-Path $out 'apk'), (Join-Path $out 'dex'))) {
+        if (-not [IO.Path]::GetFullPath($target).StartsWith($safeOut, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Cleanup target must be inside build/'
+        }
+        if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+    }
+    New-Item -ItemType Directory -Force $generated, (Join-Path $out 'dex') | Out-Null
     New-Item -ItemType Directory -Force $resInput | Out-Null
     # aapt2 cannot traverse this OneDrive reparse-point path directly.
     Copy-Item (Join-Path $workRoot 'res\*') $resInput -Recurse -Force
     & "$sdk\build-tools\36.0.0\aapt2.exe" compile --dir $resInput -o (Join-Path $out 'res.zip')
     if ($LASTEXITCODE -ne 0) { throw 'aapt2 resource compilation failed.' }
 
-    & "$sdk\build-tools\36.0.0\aapt2.exe" link -I "$sdk\platforms\android-34\android.jar" --manifest (Join-Path $workRoot 'AndroidManifest.xml') -R (Join-Path $out 'res.zip') -o (Join-Path $out 'phone-ai-unsigned.apk') --auto-add-overlay --min-sdk-version 24 --target-sdk-version 35
+    & "$sdk\build-tools\36.0.0\aapt2.exe" link -I "$sdk\platforms\android-34\android.jar" --manifest (Join-Path $workRoot 'AndroidManifest.xml') -R (Join-Path $out 'res.zip') -o (Join-Path $out 'phone-ai-unsigned.apk') --auto-add-overlay --min-sdk-version 24 --target-sdk-version 35 --java $generated
     if ($LASTEXITCODE -ne 0) { throw 'aapt2 manifest linking failed.' }
 
-    $sources = Get-ChildItem (Join-Path $workRoot 'src') -Recurse -Filter *.java | ForEach-Object FullName
+    $sources = Get-ChildItem -Path (Join-Path $workRoot 'src'), $generated -Recurse -Filter *.java | ForEach-Object FullName
     & (Join-Path $javaHome 'bin\javac.exe') -encoding UTF-8 -source 8 -target 8 -classpath "$sdk\platforms\android-34\android.jar" -d (Join-Path $out 'classes') $sources
     if ($LASTEXITCODE -ne 0) { throw 'javac compilation failed.' }
 
@@ -35,28 +43,19 @@ try {
     Copy-Item (Join-Path $out 'dex\classes.dex') (Join-Path $out 'compiled\classes.dex') -Force
 
     $tmp = Join-Path $out 'apk'
-    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     $zipInput = Join-Path $out 'phone-ai-input.zip'
     Copy-Item (Join-Path $out 'phone-ai-unsigned.apk') $zipInput -Force
     Expand-Archive -Path $zipInput -DestinationPath $tmp -Force
     Copy-Item (Join-Path $out 'compiled\classes.dex') (Join-Path $tmp 'classes.dex') -Force
+    Copy-Item (Join-Path $workRoot 'assets') (Join-Path $tmp 'assets') -Recurse -Force
     Remove-Item (Join-Path $out 'phone-ai-unsigned.apk') -Force
     & (Join-Path $javaHome 'bin\jar.exe') c0f (Join-Path $out 'phone-ai-unsigned.apk') -C $tmp .
     if ($LASTEXITCODE -ne 0) { throw 'APK assembly failed.' }
 
-    $keystore = Join-Path $env:USERPROFILE '.android\debug.keystore'
-    $signedApk = Join-Path $out 'phone-ai.apk'
     $alignedApk = Join-Path $out 'phone-ai-aligned.apk'
     & "$sdk\build-tools\36.0.0\zipalign.exe" -f -p 4 (Join-Path $out 'phone-ai-unsigned.apk') $alignedApk
     if ($LASTEXITCODE -ne 0) { throw 'APK alignment failed.' }
-    & "$sdk\build-tools\36.0.0\apksigner.bat" sign --ks $keystore --ks-pass pass:android --out $signedApk $alignedApk
-    if ($LASTEXITCODE -ne 0) { throw 'APK signing failed.' }
-    & "$sdk\build-tools\36.0.0\apksigner.bat" verify $signedApk
-    if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed.' }
-    $release = Join-Path $root 'release'
-    New-Item -ItemType Directory -Force $release | Out-Null
-    Copy-Item $signedApk (Join-Path $release 'PhoneAI-0.4.5-signed.apk') -Force
-    Write-Host (Join-Path $root 'build\phone-ai.apk')
+    Write-Host (Join-Path $root 'build\phone-ai-aligned.apk')
 }
 finally {
     & subst $drive /d

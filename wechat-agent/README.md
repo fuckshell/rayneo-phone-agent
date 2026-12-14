@@ -1,6 +1,6 @@
 # 微信 Agent 业务模块
 
-这些 CommonJS 模块使用 Node.js 内置库。输入是上游已经提供的事件、任务或文件；本目录没有账号配置、聊天样本或消息采集程序。
+[日历与循环待办](calendar/) 使用 Python 标准库，包含飞书适配器和独立测试。下面的 CommonJS 模块使用 Node.js 内置库，输入是上游已经提供的事件、任务或文件。
 
 - `group-mention-policy.js`：用 `createGroupMentionPolicy(loadSelfWxids, loadAtMeNames)` 创建判断器。两个回调分别返回账号 ID 集合和昵称列表。调用 `groupAutoReplyAllowed(event, text)` 可区分私聊、群内提及和全员广播。
 - `native-file-digests.js`：`nativeFileDigests(path)` 流式计算普通文件的 MD5 和 SHA-256。复用同一版本文件的结果；读取期间版本有变化则返回空值。
@@ -8,6 +8,10 @@
 - `memory-repair.js`：从原事件计算标识，检查记忆任务的恢复凭据、次数和结果。调度器负责保存状态。
 
 从仓库根目录运行 `node --test wechat-agent/tests/policy.test.js`。测试只使用合成事件。
+
+## 旧版本补丁
+
+以下补丁记录早期版本的订阅路由和筛选逻辑。当前日程和待办流程直接把消息及上下文交给在线代理判断，缺少截止日期也可以建立待办。新部署无需启用旧版文字初筛。
 
 `subscription-routing.patch` 适用于已有对应 Python 业务模块的工作区。从工作区根目录使用 `git apply --check <补丁路径>` 核对版本。补丁让 CLI 忙、短时限流和零轮模型发现失败的任务等待订阅服务，保留真实配额耗尽时的后备路径。日历回执校验会重新读取原任务对应的日程和待办，远端证据变动后需要重新核验。
 
