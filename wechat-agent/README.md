@@ -17,7 +17,7 @@
 
 应用前一个订阅路由补丁后，可再应用 `subscription-screen-input.patch`。订阅 CLI 做日历初筛时，同一条消息里与正文逐字相同的长摘要用字段引用表示。每条消息保留原文和上下文位置。
 
-应用前两份订阅补丁后，可应用 `subscription-table-review.patch`。两次表格识别仅有一个单元格不同时，由订阅 CLI 独立复读原图。复读结果须与其中一份的全部单元格和表外文字一致才能采用。
+图片识别与恢复逻辑由[微信服务仓库](https://github.com/fuckshell/key_ctrler/tree/master/integrations/wechat-media)维护。按仓库说明更新。单次识别得到的可读文字可以直接交给日历代理，行列不齐、合并表头或文本较短都不会触发双读。
 
 `subscription-quota-preflight.patch` 修复订阅 CLI 的额度预检。查不到额度时等待 30 秒再查。确认额度耗尽后仍使用既有后备。补丁适用于业务工作区。
 
